@@ -134,9 +134,9 @@ class En{constructor(e,t,r,n,o,i,a,s){this.canonicalAuthority=e,this._canonicalA
    Los asuntos y claves los lee de pnf-celular.json, que genera pnf-archivo.html en la computadora.
    Esta página no contiene datos del despacho: todo se lee de OneDrive tras iniciar sesión.
    ===================================================================== */
-const VERSION = '10 dic 2026 · b';
+const VERSION = '10 dic 2026 · c';
 const CLAVE_CFG = 'pnf_movil_cfg_v1', CLAVE_DATOS = 'pnf_movil_datos_v1', CLAVE_USADAS = 'pnf_movil_desc_v1';
-const ESCOPOS = ['Files.ReadWrite', 'User.Read'];
+const ESCOPOS = ['Files.ReadWrite.All', 'User.Read'];   // .All: también bibliotecas de SharePoint del despacho
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const DESC_BASE = ['Acuerdo', 'Promoción', 'Escrito', 'Notificación', 'Cédula de notificación', 'Sentencia', 'Resolución', 'Oficio', 'Exhorto', 'Acta de audiencia', 'Demanda', 'Contestación de demanda', 'Boletín judicial', 'Dictamen pericial', 'Recibo', 'Identificación'];
 const $ = s => document.querySelector(s);
@@ -149,10 +149,10 @@ const leerLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d
 const guardarLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 /* ----- Configuración: se puede traer en el enlace (?cid=…&tid=…&base=…) la primera vez ----- */
-let cfg = leerLS(CLAVE_CFG, { clientId: '', tenantId: '', base: '', datos: '' });
+let cfg = leerLS(CLAVE_CFG, { clientId: '', tenantId: '', base: '', datos: '', liga: '' });
 (function deEnlace(){
   const q = new URLSearchParams(location.search); let cambio = false;
-  [['cid', 'clientId'], ['tid', 'tenantId'], ['base', 'base'], ['datos', 'datos']].forEach(([p, k]) => { const v = q.get(p) || q.get('amp;' + p); if(v){ cfg[k] = v; cambio = true; } });
+  [['cid', 'clientId'], ['tid', 'tenantId'], ['base', 'base'], ['datos', 'datos'], ['liga', 'liga']].forEach(([p, k]) => { const v = q.get(p) || q.get('amp;' + p); if(v){ cfg[k] = v; cambio = true; } });
   if(cambio){ guardarLS(CLAVE_CFG, cfg); history.replaceState(null, '', location.pathname); }
 })();
 const rutaDatos = () => cfg.datos || (cfg.base ? cfg.base.replace(/\/+$/, '') + '/pnf-celular.json' : 'pnf-celular.json');
@@ -214,7 +214,18 @@ async function resolverRuta(ruta){
   }
   return actual;
 }
-async function base(){ if(!cacheBase) cacheBase = await resolverRuta(cfg.base); return cacheBase; }
+/* Con la liga de la carpeta (Copiar vínculo en OneDrive/SharePoint) se llega a cualquier biblioteca del despacho. */
+const codigoLiga = u => 'u!' + btoa(unescape(encodeURIComponent(u.trim()))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+async function base(){
+  if(!cacheBase){
+    if(cfg.liga){
+      let it; try { it = await PNFM.api('GET', `/shares/${codigoLiga(cfg.liga)}/driveItem`); }
+      catch(e){ e.message = 'No pude abrir la carpeta con la liga de Ajustes (' + e.message + '). Revise que la liga sea de la carpeta «Archivo General» y que el permiso Files.ReadWrite.All esté concedido.'; throw e; }
+      cacheBase = nodo(it, it.parentReference && it.parentReference.driveId); cacheBase.name = it.name;
+    } else cacheBase = await resolverRuta(cfg.base);
+  }
+  return cacheBase;
+}
 /* Carpeta del asunto: dentro de la carpeta base, la que empieza con el número (26-001…); también busca un nivel abajo (carpetas por año). */
 let cacheCarpetas = null;
 const empiezaCon = (nombre, n) => nombre === n || nombre.startsWith(n + ' ') || nombre.startsWith(n + '_') || (nombre.startsWith(n + '-') && !/^\d{2}-\d{3}-\d/.test(nombre));
@@ -332,13 +343,14 @@ function pantallaAjustes(msg){
     <p class="suave">Se capturan una sola vez en este celular. Los datos del registro de la app en Microsoft Entra los da quien administra el Microsoft 365 del despacho.</p>
     <label>Id. de aplicación (cliente)</label><input id="cCid" value="${esc(cfg.clientId)}" autocapitalize="off" autocomplete="off">
     <label>Id. de directorio (inquilino)</label><input id="cTid" value="${esc(cfg.tenantId)}" autocapitalize="off" autocomplete="off">
-    <label>Carpeta de los asuntos en OneDrive</label><input id="cBase" value="${esc(cfg.base)}" placeholder="p. ej. Nuevo Foro/Asuntos" autocapitalize="off">
+    <label>Liga de la carpeta de los asuntos (si está en SharePoint)</label><input id="cLiga" value="${esc(cfg.liga || '')}" placeholder="https://…sharepoint.com/…" autocapitalize="off" autocomplete="off">
+    <label>o bien, ruta dentro de su OneDrive</label><input id="cBase" value="${esc(cfg.base)}" placeholder="p. ej. Nuevo Foro/Asuntos" autocapitalize="off">
     <label class="opcion" style="color:inherit"><input type="checkbox" id="cSub" ${cfg.subPorJuicio !== false ? 'checked' : ''}><span>Si el asunto tiene varios juicios, guardar en la subcarpeta del juicio (26-001-02 …) dentro de la carpeta del asunto; se crea si no existe.</span></label>
     <label>Archivo de datos (lo genera la computadora)</label><input id="cDatos" value="${esc(cfg.datos)}" placeholder="${esc(rutaDatos())}" autocapitalize="off">
     <button class="btn primario" id="cGuardar">Guardar</button>
     ${cuenta ? `<button class="btn" id="cSalir">Cerrar sesión (${esc(cuenta.username)})</button>` : ''}
     ${datos ? `<p class="suave">Datos: ${datos.asuntos.length} asuntos, generados ${esc(new Date(datos.generado).toLocaleString('es-MX'))}.</p>` : ''}</div>`;
-  $('#cGuardar').onclick = () => { cfg = { clientId: $('#cCid').value.trim(), tenantId: $('#cTid').value.trim(), base: $('#cBase').value.trim().replace(/^\/+|\/+$/g, ''), datos: $('#cDatos').value.trim(), subPorJuicio: $('#cSub').checked }; guardarLS(CLAVE_CFG, cfg); location.reload(); };
+  $('#cGuardar').onclick = () => { cfg = { liga: $('#cLiga').value.trim(), clientId: $('#cCid').value.trim(), tenantId: $('#cTid').value.trim(), base: $('#cBase').value.trim().replace(/^\/+|\/+$/g, ''), datos: $('#cDatos').value.trim(), subPorJuicio: $('#cSub').checked }; guardarLS(CLAVE_CFG, cfg); location.reload(); };
   if($('#cSalir')) $('#cSalir').onclick = () => msalApp.logoutRedirect({ account: cuenta });
 }
 function pantallaEntrar(){
@@ -396,7 +408,7 @@ function elegirAsunto(x){
   estado.proc = ((ps.filter(p => p.e === 'en_tramite').pop()) || ps.pop() || {}).s || '';
   pantallaPrincipal();
 }
-function textoDestino(){ return `Va a la carpeta del asunto (${esc((estado.asunto && estado.asunto.n) || '26-001')}…) dentro de «${esc(cfg.base || 'OneDrive')}»${cfg.subPorJuicio !== false && estado.asunto && (estado.asunto.ps || []).length > 1 && estado.proc ? `, subcarpeta ${esc(estado.proc)}` : ''}.`; }
+function textoDestino(){ return `Va a la carpeta del asunto (${esc((estado.asunto && estado.asunto.n) || '26-001')}…) dentro de «${esc((cacheBase && cacheBase.name) || cfg.base || 'OneDrive')}»${cfg.subPorJuicio !== false && estado.asunto && (estado.asunto.ps || []).length > 1 && estado.proc ? `, subcarpeta ${esc(estado.proc)}` : ''}.`; }
 function refrescarNombre(){
   if($('#destino')) $('#destino').innerHTML = textoDestino();
   const n = nombrePropuesto(); $('#nombre').innerHTML = n ? esc(n) : '<span class="suave">Falta asunto o descripción</span>';
@@ -413,7 +425,7 @@ async function guardarArchivo(){
     if(!carpeta){
       cargando(false);
       const nueva = limpiarNombre(`${estado.asunto.n} ${estado.asunto.ra || estado.asunto.r}`).slice(0, 120);
-      if(!confirm(`No encontré en «${cfg.base || 'OneDrive'}» una carpeta que empiece con ${estado.asunto.n}.\n\n¿Crear la carpeta «${nueva}»?`)) return;
+      if(!confirm(`No encontré en «${(cacheBase && cacheBase.name) || cfg.base || 'OneDrive'}» una carpeta que empiece con ${estado.asunto.n}.\n\n¿Crear la carpeta «${nueva}»?`)) return;
       cargando('Creando la carpeta…', 0.15); carpeta = await crearCarpeta(nueva);
     }
     // Varios juicios en el asunto: subcarpeta del juicio dentro de la carpeta del asunto (la que empieza con 26-001-02); si no existe se crea.
@@ -447,7 +459,7 @@ async function arrancar(){
   $('#btnMenu').onclick = () => pantallaAjustes();
   if(PNFM.prueba){ cuenta = { username: 'prueba' }; }
   else {
-    if(!cfg.clientId || !cfg.tenantId || !cfg.base) return pantallaAjustes();
+    if(!cfg.clientId || !cfg.tenantId || !(cfg.base || cfg.liga)) return pantallaAjustes();
     try { await iniciarMsal(); } catch(e){ return pantallaAjustes('No se pudo iniciar sesión: ' + e.message); }
     if(!cuenta) return pantallaEntrar();
   }
@@ -456,7 +468,7 @@ async function arrancar(){
     if(!datos) return pantallaAjustes(e.message); }
   cargando(false); pantallaPrincipal();
 }
-window.PNFM = { api, hijos, resolverRuta, prueba: false, get estado(){ return estado; }, get datos(){ return datos; }, set datos(v){ datos = v; }, fotosAPdf, nombrePropuesto, buscarAsuntos, carpetaDeAsunto, subir, arrancar, elegirAsunto, cfg: () => cfg };
+window.PNFM = { api, hijos, resolverRuta, codigoLiga, prueba: false, get estado(){ return estado; }, get datos(){ return datos; }, set datos(v){ datos = v; }, fotosAPdf, nombrePropuesto, buscarAsuntos, carpetaDeAsunto, subir, arrancar, elegirAsunto, cfg: () => cfg };
 if(!/[?&]prueba=1/.test(location.search)) arrancar();
 </script>
 </body>
